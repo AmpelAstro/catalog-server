@@ -153,6 +153,19 @@ Reading **3 columns** from an average trixel (564 stars):
 
 ---
 
+## ⚠️ Important: Off-by-One Relationship
+
+**Node columns ≠ Trixel IDs!** There is a critical off-by-one relationship:
+
+- `htm_search_cone()` returns **0-based node column indices** (0, 1, 2, ...)
+- `get_trixel_data()` expects **1-based trixel IDs** (1, 2, 3, ...)
+
+**Always convert:** `trixel_id = node_column + 1`
+
+This is consistent with the legacy CATSHTM2 format (see `script.py` line 89).
+
+---
+
 ## Migration Guide
 
 ### For Users

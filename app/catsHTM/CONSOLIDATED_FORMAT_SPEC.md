@@ -134,6 +134,38 @@ For a file with 3 trixels:
 
 ---
 
+## Important Notes
+
+### Off-by-One Relationship: Node Columns vs Trixel IDs
+
+**Critical:** There is an off-by-one relationship between HTM index node columns and trixel IDs:
+
+- **Node column indices** (returned by `htm_search_cone`) are **0-based** (0, 1, 2, ...)
+- **Trixel IDs** (stored in `/trixel_ids` and used with `get_trixel_data()`) are **1-based** (1, 2, 3, ...)
+
+**Conversion formula:**
+```
+trixel_id = node_column + 1
+node_column = trixel_id - 1
+```
+
+This relationship exists because:
+1. The HTM index matrix uses 0-based array indexing internally
+2. The son pointers stored in the index are **1-based** (pointing to column N means "go to column N-1")
+3. The recursion in `htm_search_cone` subtracts 1 to convert from 1-based pointers to 0-based indices
+4. The final result must add 1 to convert back to 1-based trixel IDs
+
+This matches the legacy CATSHTM2 behavior (see `script.py` line 89: `ID_matlab = ID + 1`).
+
+### Example
+If `htm_search_cone` returns node column `[60138, 125737]`:
+- Trixel IDs are `[60139, 125738]`
+- These correspond to the actual trixel data in the catalog
+
+Always apply `+1` to node columns before using them as trixel IDs.
+
+---
+
 ## Lookup Algorithms
 
 ### Finding a Trixel's Data

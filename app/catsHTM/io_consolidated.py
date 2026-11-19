@@ -44,15 +44,22 @@ class ConsolidatedCatalog:
         Initialize the catalog reader.
         
         Args:
-            filepath: Path to the consolidated HDF5 file
+            filepath: Path to the consolidated HDF5 file (local or s3:// URI)
         """
-        self.filepath = Path(filepath)
+        # Don't use Path for S3 URIs as it mangles the // separator
+        if isinstance(filepath, Path):
+            self.filepath = filepath
+        elif isinstance(filepath, str) and filepath.startswith("s3://"):
+            self.filepath = filepath  # Keep as string for S3 URIs
+        else:
+            self.filepath = Path(filepath)
         self._file = None
         self._trixel_ids = None
         self._trixel_offsets = None
         self._colcell = None
         self._colunits = None
         self._metadata = None
+        self._index_data = None  # Cached index data
     
     def __enter__(self):
         """Open the file for context manager usage."""
@@ -69,7 +76,20 @@ class ConsolidatedCatalog:
         if self._file is not None:
             return
         
-        self._file = h5py.File(str(self.filepath), 'r')
+        # Get filepath as string, preserving S3 URIs
+        if isinstance(self.filepath, Path):
+            filepath_str = str(self.filepath)
+        else:
+            filepath_str = self.filepath
+        
+        # Check if this is an S3 URI
+        is_s3 = filepath_str.startswith("s3://")
+        
+        # For S3 URIs, use ros3 driver
+        if is_s3:
+            self._file = h5py.File(filepath_str, 'r', driver='ros3')
+        else:
+            self._file = h5py.File(filepath_str, 'r')
         self._load_metadata()
     
     def close(self):
@@ -82,6 +102,7 @@ class ConsolidatedCatalog:
         self._colcell = None
         self._colunits = None
         self._metadata = None
+        self._index_data = None
     
     def _load_metadata(self):
         """Load metadata from the open file."""
@@ -167,10 +188,12 @@ class ConsolidatedCatalog:
     
     @property
     def index_data(self) -> np.ndarray:
-        """The HTM index data array."""
+        """The HTM index data array (cached after first access)."""
         if self._file is None:
             raise RuntimeError("File not open. Call open() first.")
-        return np.asarray(self._file['index'])
+        if self._index_data is None:
+            self._index_data = np.asarray(self._file['index'])
+        return self._index_data
     
     def get_col_index(self, colname: str) -> int:
         """

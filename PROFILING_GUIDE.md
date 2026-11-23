@@ -1,11 +1,45 @@
 # Profiling Guide: CATSHTM2 S3 Storage
 
 **Last Updated:** 2026-11-23  
-**Target:** DESY S3 endpoint (ampel-s3.zeuthen.desy.de:8443)
+**Target:** DESY S3 endpoint (ampel-s3.zeuthen.desy.de:8443)  
+**Project Manager:** [Pixi](https://pixi.sh/) - Modern Python package and environment management
+
+> **💡 Tip:** All commands in this guide can be executed with `pixi run -e dev` prefix.
+> Example: `pixi run -e dev python profile_realistic_workload.py`
 
 ---
 
 ## Quick Start
+
+### Using Pixi (Recommended)
+
+This project uses **[Pixi](https://pixi.sh/)** for environment management. Pixi automatically manages Python environments and dependencies.
+
+```bash
+# Install pixi (if not already installed)
+curl -fsSL https://pixi.sh/install.sh | bash
+
+# Activate the dev environment and run scripts
+pixi run -e dev python profile_realistic_workload.py --samples 100
+pixi run -e dev python analyze_trixel_access.py --samples 1000
+pixi run -e dev python -m cProfile -o profile.prof profile_consolidated_only.py
+```
+
+Pixi automatically installs all dependencies (h5py, hdf5plugin, numpy, etc.) and activates the virtual environment.
+
+### Manual Execution
+
+Alternatively, you can activate the pixi environment manually and run scripts:
+
+```bash
+# Activate the environment
+pixi shell -e dev
+
+# Then run scripts normally
+python profile_realistic_workload.py --samples 100
+# Exit the shell when done
+exit
+```
 
 ### Prerequisites
 
@@ -26,6 +60,24 @@ export H5ROSS3_USE_SSL=true            # Use HTTPS (default)
 
 **Important:** These credentials are for **read-only access** to public catalogs.
 Do not commit them to version control.
+
+**Best Practice:** Store credentials in a `.env` file and load with `python-dotenv`:
+
+```bash
+# Create .env file (add to .gitignore!)
+echo "AWS_ENDPOINT_URL=https://ampel-s3.zeuthen.desy.de:8443" >> .env
+echo "AWS_ACCESS_KEY_ID=catalog-writer" >> .env
+echo "AWS_SECRET_ACCESS_KEY=98BvJQog/sC3jDNC8wQTSInQontUIU0J8m/d4k5K" >> .env
+echo "AWS_DEFAULT_REGION=us-east-1" >> .env
+echo "H5ROSS3_PATH_STYLE=1" >> .env
+echo "H5ROSS3_AUTH_METHOD=ENV_VAR" >> .env
+
+# Tell pixi to load .env automatically
+pixi run -e dev --dotenv .env python your_script.py
+
+# Or use pytest-dotenv for tests
+pixi run -e dev pytest --dotenv=.env
+```
 
 ---
 
@@ -137,6 +189,66 @@ Basic Statistics:
   Unique trixels touched: 363
   Duplicate rate: 63.8%
   Average trixels per query: 1.00
+```
+
+---
+
+## Environment Management with Pixi
+
+### Creating the Environment
+
+The project already includes a `pixi.toml` file with all required dependencies:
+
+```toml
+[pixi.project]
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64"]
+
+[environments.dev.dependencies]
+h5py = ">=3.0"
+hdf5plugin = ">=4.0"
+numpy = ">=1.24"
+scipy = ">=1.10"
+pandas = ">=2.0"
+tqdm = ">=4.60"
+pytest = ">=7.0"
+pydantic = ">=2.0"
+structlog = ">=23.0"
+requests = ">=2.30"
+python-dotenv = ">=1.0"
+testcontainers = ">=4.0"
+```
+
+### Adding Dependencies
+
+To add a new package:
+
+```bash
+pixi add PACKAGE_NAME
+# or specify version
+pixi add PACKAGE_NAME>=VERSION
+```
+
+### Listing Environments
+
+```bash
+pixi list
+```
+
+### Activating Environment
+
+```bash
+# Temporary activation (runs command in environment)
+pixi run -e dev COMMAND
+
+# Permanent activation (enters shell)
+pixi shell -e dev
+```
+
+### Updating Dependencies
+
+```bash
+pixi update
 ```
 
 ---

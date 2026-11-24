@@ -48,8 +48,8 @@ Ensure the following environment variables are set:
 ```bash
 # Required for ROS3 VFD authentication
 export AWS_ENDPOINT_URL=https://ampel-s3.zeuthen.desy.de:8443
-export AWS_ACCESS_KEY_ID=catalog-writer
-export AWS_SECRET_ACCESS_KEY=98BvJQog/sC3jDNC8wQTSInQontUIU0J8m/d4k5K
+export AWS_ACCESS_KEY_ID=<YOUR_ACCESS_KEY>
+export AWS_SECRET_ACCESS_KEY=<YOUR_SECRET_KEY>
 export AWS_DEFAULT_REGION=us-east-1
 
 # Required for ROS3 VFD configuration
@@ -66,8 +66,8 @@ Do not commit them to version control.
 ```bash
 # Create .env file (add to .gitignore!)
 echo "AWS_ENDPOINT_URL=https://ampel-s3.zeuthen.desy.de:8443" >> .env
-echo "AWS_ACCESS_KEY_ID=catalog-writer" >> .env
-echo "AWS_SECRET_ACCESS_KEY=98BvJQog/sC3jDNC8wQTSInQontUIU0J8m/d4k5K" >> .env
+echo "AWS_ACCESS_KEY_ID=<YOUR_ACCESS_KEY>" >> .env
+echo "AWS_SECRET_ACCESS_KEY=<YOUR_SECRET_KEY>" >> .env
 echo "AWS_DEFAULT_REGION=us-east-1" >> .env
 echo "H5ROSS3_PATH_STYLE=1" >> .env
 echo "H5ROSS3_AUTH_METHOD=ENV_VAR" >> .env

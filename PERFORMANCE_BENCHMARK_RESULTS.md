@@ -178,8 +178,8 @@ python profile_realistic_workload.py --samples 100
 
 # Environment setup
 AWS_ENDPOINT_URL=https://ampel-s3.zeuthen.desy.de:8443
-AWS_ACCESS_KEY_ID=catalog-writer
-AWS_SECRET_ACCESS_KEY=98BvJQog/sC3jDNC8wQTSInQontUIU0J8m/d4k5K
+AWS_ACCESS_KEY_ID=<YOUR_ACCESS_KEY>
+AWS_SECRET_ACCESS_KEY=<YOUR_SECRET_KEY>
 H5ROSS3_PATH_STYLE=1
 H5ROSS3_AUTH_METHOD=ENV_VAR
 ```

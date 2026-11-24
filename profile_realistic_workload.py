@@ -36,8 +36,8 @@ POLES_LAT_INDEX = np.arange(7, 12, 2)
 def setup_s3_env():
     os.environ.update({
         'AWS_ENDPOINT_URL': 'https://ampel-s3.zeuthen.desy.de:8443',
-        'AWS_ACCESS_KEY_ID': 'catalog-writer',
-        'AWS_SECRET_ACCESS_KEY': '98BvJQog/sC3jDNC8wQTSInQontUIU0J8m/d4k5K',
+        'AWS_ACCESS_KEY_ID': '${AWS_ACCESS_KEY_ID}',
+        'AWS_SECRET_ACCESS_KEY': '${AWS_SECRET_ACCESS_KEY}',
         'AWS_DEFAULT_REGION': 'us-east-1',
         'H5ROSS3_PATH_STYLE': '1',
         'H5ROSS3_AUTH_METHOD': 'ENV_VAR'

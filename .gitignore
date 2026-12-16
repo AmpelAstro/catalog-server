@@ -26,3 +26,5 @@ htmlcov/
 .venv/
 venv/
 ENVS/
+scripts/__pycache__/
+*.pyc

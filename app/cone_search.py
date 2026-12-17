@@ -24,13 +24,13 @@ if TYPE_CHECKING:
 def get_consolidated_catalog(catalogs_dir: str, cat_name: str) -> ConsolidatedCatalog:
     """
     Get or create a ConsolidatedCatalog instance for a given catalog.
-    
+
     Uses LRU cache with configurable size from settings (default: 32).
-    
+
     Args:
         catalogs_dir: Base directory or S3 URI for catalogs
         cat_name: Name of the catalog (e.g., 'GAIADR2')
-        
+
     Returns:
         Open ConsolidatedCatalog instance
     """
@@ -39,7 +39,7 @@ def get_consolidated_catalog(catalogs_dir: str, cat_name: str) -> ConsolidatedCa
         filepath = f"{catalogs_dir.rstrip('/')}/{cat_name}.hdf5"
     else:
         filepath = str(Path(catalogs_dir) / f"{cat_name}.hdf5")
-    
+
     cat = ConsolidatedCatalog(filepath)
     cat.open()
     return cat
@@ -58,7 +58,7 @@ def cone_search_consolidated(
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Perform a cone search on a consolidated format catalog.
-    
+
     Args:
         cat: Open ConsolidatedCatalog instance
         RA: Right ascension in radians
@@ -69,45 +69,46 @@ def cone_search_consolidated(
         ColDec: Column index for Dec (default: 1)
         OnlyCone: If True, filter to only sources within cone
         verbose: If True, log debug information
-        
+
     Returns:
         Tuple of (star_data, column_names)
         Where star_data shape is (n_sources, n_columns)
     """
     import structlog
+
     logger = structlog.get_logger(__name__)
-    
+
     # Convert radius to radians
     if RadiusUnits == "arcsec":
         Radius_rad = Radius / (180.0 / math.pi * 3600)
     else:
         Radius_rad = Radius
-    
+
     if verbose:
         logger.debug(f"Searching catalog: {cat.catalog_name}")
-    
+
     # Get index data
     index_data = cat.index_data
-    
+
     # Perform HTM search
     trixel_positions = htm_search_cone(index_data, RA, Dec, Radius_rad)
-    
+
     # Filter to only trixels with sources
     # In consolidated format, index row 12 contains the count of sources
-    index_arr = np.asarray(cat._file['index'])  # type: ignore
+    index_arr = np.asarray(cat._file["index"])  # type: ignore
     trixel_positions = [tp for tp in trixel_positions if index_arr[12, tp] > 0]
-    
+
     if verbose:
         logger.debug(f"Found {len(trixel_positions)} matching trixels")
-    
+
     if len(trixel_positions) == 0:
         if verbose:
             logger.info("No trixels intersect the cone")
         return np.empty((0, cat.num_columns)), np.array(cat.colnames)
-    
+
     # Map positions to actual trixel IDs
     trixel_ids = cat.trixel_ids[trixel_positions]
-    
+
     # Collect data from all matching trixels
     all_stars = []
     for tid in trixel_ids:
@@ -121,7 +122,7 @@ def cone_search_consolidated(
                     np.full_like(star_ras, RA),
                     np.full_like(star_dec, Dec),
                     star_ras,
-                    star_dec
+                    star_dec,
                 )
                 mask = angular_distances < Radius_rad
                 star_data = star_data[mask]
@@ -130,13 +131,13 @@ def cone_search_consolidated(
             if verbose:
                 logger.warning(f"Failed to load trixel {tid}: {e}")
             continue
-    
+
     if len(all_stars) == 0:
         return np.empty((0, cat.num_columns)), np.array(cat.colnames)
-    
+
     # Concatenate all star data
     result = np.concatenate(all_stars, axis=0)
-    
+
     return result, np.array(cat.colnames)
 
 

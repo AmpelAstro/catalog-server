@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 def catshtm_catalog_descriptions():
     """
     Parse metadata from consolidated HDF5 files.
-    
+
     Only supports consolidated format. Legacy MATLAB files are no longer supported.
     Use convert_to_consolidated.py to convert legacy catalogs.
     """
@@ -27,41 +27,71 @@ def catshtm_catalog_descriptions():
         return catalogs
 
     # List of known catalogs
+    # Note: Catalog names must match the filename on disk (without .hdf5 extension)
+    # For example: 2MASS.hdf5 -> "2MASS", GAIADR2.hdf5 -> "GAIADR2"
     catalog_names = [
-        "TMASS", "TMASSxsc", "AKARI", "APASS", "Cosmos", "DECaLS",
-        "FIRST", "GAIADR1", "GAIADR2", "GALEX", "HSCv2", "IPHAS",
-        "NEDz", "NVSS", "PS1", "PTFpc", "ROSATfsc", "SDSSDR10",
-        "SpecSDSS", "SAGE", "IRACgc", "UCAC4", "UKIDSS",
-        "VISTAviking", "VSTatlas", "VSTkids", "WISE", "XMM",
+        "2MASS",
+        "2MASSxsc",
+        "AKARI",
+        "APASS",
+        "Cosmos",
+        "DECaLS",
+        "FIRST",
+        "GAIADR1",
+        "GAIADR2",
+        "GALEX",
+        "HSCv2",
+        "IPHAS",
+        "NEDz",
+        "NVSS",
+        "PS1",
+        "PTFpc",
+        "ROSATfsc",
+        "SDSSDR10",
+        "SpecSDSS",
+        "SAGE",
+        "IRACgc",
+        "UCAC4",
+        "UKIDSS",
+        "VISTAviking",
+        "VSTatlas",
+        "VSTkids",
+        "WISE",
+        "XMM",
+        "XMM",
     ]
 
     for name in catalog_names:
         try:
             # Construct path to consolidated file
-            if isinstance(settings.catshtm_dir, str) and settings.catshtm_dir.startswith("s3://"):
+            if isinstance(
+                settings.catshtm_dir, str
+            ) and settings.catshtm_dir.startswith("s3://"):
                 filepath = f"{settings.catshtm_dir.rstrip('/')}/{name}.hdf5"
             else:
                 filepath = str(Path(settings.catshtm_dir) / f"{name}.hdf5")
-            
+
             cat = ConsolidatedCatalog(filepath)
             cat.open()
-            
-            catalogs.append({
-                "name": name,
-                "use": "catsHTM",
-                "description": f"CATSHTM2 consolidated catalog: {name}",
-                "reference": "https://doi.org/10.1088/1538-3873/aac410",
-                "contact": "Eran Ofek <eran.ofek@weizmann.ac.il>",
-                "columns": [
-                    {"name": str(c), "unit": str(u)}
-                    for c, u in zip(cat.colnames, cat.colunits)
-                ],
-            })
+
+            catalogs.append(
+                {
+                    "name": name,
+                    "use": "catsHTM",
+                    "description": f"CATSHTM2 consolidated catalog: {name}",
+                    "reference": "https://doi.org/10.1088/1538-3873/aac410",
+                    "contact": "Eran Ofek <eran.ofek@weizmann.ac.il>",
+                    "columns": [
+                        {"name": str(c), "unit": str(u)}
+                        for c, u in zip(cat.colnames, cat.colunits)
+                    ],
+                }
+            )
             cat.close()
         except Exception as e:
             log.debug(f"Could not load catalog {name}: {e}")
             continue
-    
+
     return catalogs
 
 

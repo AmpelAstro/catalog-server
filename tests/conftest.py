@@ -133,8 +133,22 @@ def without_keys_doc(mock_mongoclient):
 @pytest.fixture
 def mock_catshtm(monkeypatch):
     """Mock CATSHTM_DIR to point to test data directory."""
+    import app.catalogs as catalogs_module
+    import app.cone_search as cone_search_module
+    import app.middleware as middleware_module
+    import app.settings as settings_module
+    from app.settings import Settings
+    
     test_data_dir = Path(__file__).parent / "test-data" / "catsHTM2"
+    # Set the environment variable first
     monkeypatch.setenv("CATSHTM_DIR", str(test_data_dir))
+    # Create a new Settings instance that will pick up the env var
+    new_settings = Settings()
+    # Monkey-patch the settings in all modules that have imported it
+    monkeypatch.setattr(settings_module, "settings", new_settings)
+    monkeypatch.setattr(catalogs_module, "settings", new_settings)
+    monkeypatch.setattr(cone_search_module, "settings", new_settings)
+    monkeypatch.setattr(middleware_module, "settings", new_settings)
 
 
 @pytest_asyncio.fixture

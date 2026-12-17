@@ -49,6 +49,7 @@ USAGE:
 """
 
 import os
+from unittest.mock import patch
 
 import pytest
 
@@ -86,6 +87,67 @@ def check_required_env_vars():
         )
 
 
+@pytest.fixture(scope="module")
+def s3_catalog_setup():
+    """
+    Fixture for S3 CATSHTM catalog tests.
+    
+    Sets up environment variables for ROS3 VFD, clears caches,
+    and ensures consistent state for all S3 catalog tests.
+    
+    Yields:
+        Tuple of (s3_base_uri, original_catshtm_dir) for test use
+    """
+    from app.cone_search import get_consolidated_catalog
+    from app import settings as settings_module
+    
+    # Save original state
+    original_catshtm_dir = settings_module.settings.catshtm_dir
+    
+    # Get S3 configuration
+    s3_base, bucket, endpoint, access_key, secret_key, region = get_s3_setup()
+    
+    # Clear the LRU cache on get_consolidated_catalog to ensure fresh settings
+    if hasattr(get_consolidated_catalog, 'cache_clear'):
+        get_consolidated_catalog.cache_clear()
+    
+    # Import modules that have already imported settings at module level
+    import app.catalogs as catalogs_mod
+    import app.cone_search as cone_search_mod
+    
+    # Save original settings references in modules that imported them
+    original_catalogs_settings = catalogs_mod.settings
+    original_cone_search_settings_ref = getattr(cone_search_mod, 'settings', None)
+    
+    # Create a new Settings instance that picks up the S3 env vars
+    new_settings = settings_module.Settings.model_construct(**{
+        'env': os.environ.get('ENV', 'prod'),
+        'app_url': os.environ.get('APP_URL', 'http://127.0.0.1:8080'),
+        'root_path': os.environ.get('ROOT_PATH', ''),
+        'mongo_uri': os.environ.get('MONGO_URI', 'mongodb://localhost:27017'),
+        'catshtm_dir': s3_base,
+        'request_log_path': os.environ.get('REQUEST_LOG_PATH'),
+        'log_level': os.environ.get('LOG_LEVEL', 'WARN'),
+        'log_mode': os.environ.get('LOG_MODE', 'dev'),
+        'catshtm_cache_size': int(os.environ.get('CATSHTM_CACHE_SIZE', 32)),
+    })
+    
+    # Patch settings in all modules that have imported it
+    catalogs_mod.settings = new_settings
+    settings_module.settings = new_settings
+    
+    try:
+        yield s3_base, original_catshtm_dir
+    finally:
+        # Restore original settings in all modules
+        catalogs_mod.settings = original_catalogs_settings
+        settings_module.settings = original_catalogs_settings
+        if original_cone_search_settings_ref is not None:
+            cone_search_mod.settings = original_cone_search_settings_ref
+        if hasattr(get_consolidated_catalog, 'cache_clear'):
+            get_consolidated_catalog.cache_clear()
+
+
 # ---------------------------------------------------------------------------
 # Helper Functions
 # ---------------------------------------------------------------------------
@@ -104,8 +166,8 @@ def get_s3_setup():
     secret_key = os.environ["CATSHTM_S3_SECRET_KEY"]
     region = os.environ["CATSHTM_S3_REGION"]
 
-    # Construct S3 base URI
-    s3_base = f"s3://{bucket}/catsHTM2/"
+    # Construct S3 base URI - use catsHTM2.1 for consolidated format
+    s3_base = f"s3://{bucket}/catsHTM2.1/"
 
     # Set up environment for ROS3 VFD
     os.environ["CATSHTM_DIR"] = s3_base
@@ -124,7 +186,7 @@ def get_s3_setup():
 # ---------------------------------------------------------------------------
 
 
-def test_catshtm_catalog_descriptions_with_s3():
+def test_catshtm_catalog_descriptions_with_s3(s3_catalog_setup):
     """
     Test that catshtm_catalog_descriptions() works with S3 URI.
 
@@ -134,10 +196,9 @@ def test_catshtm_catalog_descriptions_with_s3():
     from app.catalogs import catshtm_catalog_descriptions
     from app import settings as settings_module
 
-    s3_base, _, _, _, _, _ = get_s3_setup()
+    s3_base, original_catshtm_dir = s3_catalog_setup
 
     # Patch settings.catshtm_dir so catshtm_catalog_descriptions() uses S3
-    original_catshtm_dir = settings_module.settings.catshtm_dir
     settings_module.settings.catshtm_dir = s3_base
 
     try:
@@ -156,7 +217,7 @@ def test_catshtm_catalog_descriptions_with_s3():
         settings_module.settings.catshtm_dir = original_catshtm_dir
 
 
-def test_cone_search_all_with_s3():
+def test_cone_search_all_with_s3(s3_catalog_setup):
     """
     Test search_all() with all CATSHTM catalogs on S3.
 
@@ -168,10 +229,9 @@ def test_cone_search_all_with_s3():
     from app.catalogs import catshtm_catalog_descriptions
     from app import settings as settings_module
 
-    s3_base, _, _, _, _, _ = get_s3_setup()
+    s3_base, original_catshtm_dir = s3_catalog_setup
 
     # Get all available catalogs from S3
-    original_catshtm_dir = settings_module.settings.catshtm_dir
     settings_module.settings.catshtm_dir = s3_base
 
     try:
@@ -215,7 +275,7 @@ def test_cone_search_all_with_s3():
     assert num_found >= 0, "Unexpected negative count"
 
 
-def test_cone_search_any_with_s3():
+def test_cone_search_any_with_s3(s3_catalog_setup):
     """
     Test search_any() with all CATSHTM catalogs on S3.
     """
@@ -224,10 +284,9 @@ def test_cone_search_any_with_s3():
     from app.catalogs import catshtm_catalog_descriptions
     from app import settings as settings_module
 
-    s3_base, _, _, _, _, _ = get_s3_setup()
+    s3_base, original_catshtm_dir = s3_catalog_setup
 
     # Get all available catalogs from S3
-    original_catshtm_dir = settings_module.settings.catshtm_dir
     settings_module.settings.catshtm_dir = s3_base
 
     try:

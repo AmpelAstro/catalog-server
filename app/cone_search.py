@@ -1,5 +1,6 @@
 import math
-from functools import singledispatch
+from functools import lru_cache, singledispatch
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -8,18 +9,162 @@ from astropy.table import Table
 from extcats.catquery_utils import get_closest, get_distances
 from fastapi import APIRouter
 
-from .catsHTM.script import cone_search
-from .models import (
-    CatalogItem,
-    CatsHTMQueryItem,
-    ConeSearchRequest,
-    ExtcatsQueryItem,
-)
+from .catsHTM.celestial import sphere_distance_fast
+from .catsHTM.io_consolidated import ConsolidatedCatalog
+from .catsHTM.script import htm_search_cone
+from .models import CatalogItem, CatsHTMQueryItem, ConeSearchRequest, ExtcatsQueryItem
 from .mongo import CatalogQuery, get_catq
-from .settings import settings
+from .settings import Settings, settings
 
 if TYPE_CHECKING:
     from astropy.table.row import Row
+
+
+class CatalogNotFoundError(ValueError):
+    """Raised when a requested catalog is not found."""
+    pass
+
+
+@lru_cache(maxsize=settings.catshtm_cache_size)
+def get_consolidated_catalog(cat_name: str) -> ConsolidatedCatalog:
+    """
+    Get or create a ConsolidatedCatalog instance for a given catalog.
+
+    Uses LRU cache with configurable size from settings (default: 32).
+
+    Args:
+        cat_name: Name of the catalog (e.g., 'GAIADR2')
+
+    Returns:
+        Open ConsolidatedCatalog instance
+
+    Raises:
+        ValueError: If CATSHTM_DIR is not configured
+    """
+    # Get fresh settings to pick up any environment variable changes
+    # (important for tests where CATSHTM_DIR is set by fixtures)
+    current_settings = Settings()
+    if current_settings.catshtm_dir is None:
+        raise ValueError("CATSHTM_DIR not configured")
+
+    catalogs_dir = str(current_settings.catshtm_dir)
+    
+    # Construct path to consolidated file
+    if catalogs_dir.startswith("s3://"):
+        filepath = f"{catalogs_dir.rstrip('/')}/{cat_name}.hdf5"
+    else:
+        filepath = str(Path(catalogs_dir) / f"{cat_name}.hdf5")
+
+    # Check if file exists before trying to open
+    if not Path(filepath).exists() and not catalogs_dir.startswith("s3://"):
+        raise CatalogNotFoundError(f"Catalog '{cat_name}' not found")
+
+    cat = ConsolidatedCatalog(filepath)
+    cat.open()
+    return cat
+
+
+def cone_search_consolidated(
+    cat: ConsolidatedCatalog,
+    RA: float,
+    Dec: float,
+    Radius: float,
+    RadiusUnits: str = "arcsec",
+    ColRa: int = 0,
+    ColDec: int = 1,
+    OnlyCone: bool = True,
+    verbose: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Perform a cone search on a consolidated format catalog.
+
+    Args:
+        cat: Open ConsolidatedCatalog instance
+        RA: Right ascension in radians
+        Dec: Declination in radians
+        Radius: Search radius in arcseconds
+        RadiusUnits: Units for radius (default: 'arcsec')
+        ColRa: Column index for RA (default: 0)
+        ColDec: Column index for Dec (default: 1)
+        OnlyCone: If True, filter to only sources within cone
+        verbose: If True, log debug information
+
+    Returns:
+        Tuple of (star_data, column_names)
+        Where star_data shape is (n_sources, n_columns)
+    """
+    import structlog
+
+    logger = structlog.get_logger(__name__)
+
+    # Convert radius to radians
+    if RadiusUnits == "arcsec":
+        Radius_rad = Radius / (180.0 / math.pi * 3600)
+    else:
+        Radius_rad = Radius
+
+    if verbose:
+        logger.debug(f"Searching catalog: {cat.catalog_name}")
+
+    # Get index data
+    index_data = cat.index_data
+
+    # Perform HTM search
+    # Note: htm_search_cone returns 0-based node column indices
+    node_columns = htm_search_cone(index_data, RA, Dec, Radius_rad)
+
+    # Convert to 1-based trixel IDs
+    trixel_ids_from_search = [nc + 1 for nc in node_columns]
+
+    # Filter to only trixels that exist in our catalog
+    # Note: We don't filter by index count here because some catalogs have
+    # unreliable index data (NaN counts). We'll let get_trixel_data handle
+    # empty trixels by returning empty arrays.
+    matching_trixel_ids = []
+    for tid in trixel_ids_from_search:
+        if tid in cat.trixel_ids:
+            matching_trixel_ids.append(tid)
+
+    if verbose:
+        logger.debug(f"Found {len(matching_trixel_ids)} matching trixels")
+
+    if len(matching_trixel_ids) == 0:
+        if verbose:
+            logger.info("No trixels intersect the cone")
+        return np.empty((0, cat.num_columns)), np.array(cat.colnames)
+
+    # matching_trixel_ids already contains the actual trixel IDs
+
+    # Collect data from all matching trixels
+    all_stars = []
+    for tid in matching_trixel_ids:
+        try:
+            star_data = cat.get_trixel_data(int(tid))
+            if OnlyCone and len(star_data) > 0:
+                # Apply celestial distance filter (great-circle distance on unit sphere)
+                star_ras = star_data[:, ColRa]
+                star_dec = star_data[:, ColDec]
+                angular_distances = sphere_distance_fast(
+                    np.full_like(star_ras, RA),
+                    np.full_like(star_dec, Dec),
+                    star_ras,
+                    star_dec,
+                )
+                mask = angular_distances < Radius_rad
+                star_data = star_data[mask]
+            all_stars.append(star_data)
+        except (KeyError, IndexError) as e:
+            if verbose:
+                logger.warning(f"Failed to load trixel {tid}: {e}")
+            continue
+
+    if len(all_stars) == 0:
+        return np.empty((0, cat.num_columns)), np.array(cat.colnames)
+
+    # Concatenate all star data
+    result = np.concatenate(all_stars, axis=0)
+
+    return result, np.array(cat.colnames)
 
 
 def sanitize_json(obj):
@@ -86,7 +231,7 @@ def search_any_item(item, coord: SkyCoord) -> bool:
 
 
 @singledispatch
-def search_nearest_item(item, coord: SkyCoord) -> CatalogItem | None:
+def search_nearest_item(item, coord: SkyCoord):
     raise NotImplementedError
     return False
 
@@ -99,34 +244,38 @@ def search_all_item(item, coord: SkyCoord) -> list[CatalogItem] | None:
 
 @search_any_item.register  # type: ignore[no-redef]
 def _(item: CatsHTMQueryItem, coord: SkyCoord) -> bool:
-    # Only call cone_search if CATSHTM_DIR is configured
-    if settings.catshtm_dir is None:
+    try:
+        cat = get_consolidated_catalog(item.name)
+    except ValueError:
         return False
-
-    srcs, _colnames, _colunits = cone_search(
-        item.name,
+    srcs, _colnames = cone_search_consolidated(
+        cat,
         coord.ra.rad,
         coord.dec.rad,
         item.rs_arcsec,
-        catalogs_dir=str(settings.catshtm_dir),
+        ColRa=0,
+        ColDec=1,
+        OnlyCone=True,
     )
     return len(srcs) > 0
 
 
 @search_nearest_item.register  # type: ignore[no-redef]
 def _(item: CatsHTMQueryItem, coord: SkyCoord) -> CatalogItem | None:  # type: ignore[no-redef]
-    # Only call cone_search if CATSHTM_DIR is configured
-    if settings.catshtm_dir is None:
+    try:
+        cat = get_consolidated_catalog(item.name)
+    except ValueError:
         return None
-
-    srcs, colnames, _colunits = cone_search(
-        item.name,
+    srcs, colnames = cone_search_consolidated(
+        cat,
         coord.ra.rad,
         coord.dec.rad,
         item.rs_arcsec,
-        catalogs_dir=str(settings.catshtm_dir),
+        ColRa=0,
+        ColDec=1,
+        OnlyCone=True,
     )
-    if not len(srcs):
+    if len(srcs) == 0:
         return None
     srcs_tab = Table(np.asarray(srcs), names=colnames)
     srcs_tab["_ra"] = np.degrees(srcs_tab[colnames[0]])
@@ -144,18 +293,21 @@ def _(item: CatsHTMQueryItem, coord: SkyCoord) -> CatalogItem | None:  # type: i
 
 @search_all_item.register  # type: ignore[no-redef]
 def _(item: CatsHTMQueryItem, coord: SkyCoord) -> list[CatalogItem] | None:
-    # Only call cone_search if CATSHTM_DIR is configured
-    if settings.catshtm_dir is None:
+    try:
+        cat = get_consolidated_catalog(item.name)
+    except ValueError:
+        # CATSHTM_DIR not configured
         return None
-
-    srcs, colnames, _colunits = cone_search(
-        item.name,
+    srcs, colnames = cone_search_consolidated(
+        cat,
         coord.ra.rad,
         coord.dec.rad,
         item.rs_arcsec,
-        catalogs_dir=str(settings.catshtm_dir),
+        ColRa=0,
+        ColDec=1,
+        OnlyCone=True,
     )
-    if not len(srcs):
+    if len(srcs) == 0:
         return None
     srcs_tab = Table(np.asarray(srcs), names=colnames)
     srcs_tab["_ra"] = np.degrees(srcs_tab[colnames[0]])

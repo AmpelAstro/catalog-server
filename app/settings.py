@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     request_log_path: str | None = Field(None, validation_alias="REQUEST_LOG_PATH")
     log_level: str = Field("WARN", validation_alias="LOG_LEVEL")
     log_mode: Literal["dev", "prod"] = Field("dev", validation_alias="LOG_MODE")
+    catshtm_cache_size: int = Field(32, validation_alias="CATSHTM_CACHE_SIZE")
 
     def is_production(self) -> bool:
         return self.log_mode == "prod"

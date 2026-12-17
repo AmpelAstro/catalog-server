@@ -1,7 +1,6 @@
-import io
 import logging
-import re
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -16,97 +15,83 @@ log = logging.getLogger(__name__)
 
 def catshtm_catalog_descriptions():
     """
-    Parse metadata from catsHTM README and MATLAB files
+    Parse metadata from consolidated HDF5 files.
+
+    Only supports consolidated format. Legacy MATLAB files are no longer supported.
+    Use convert_to_consolidated.py to convert legacy catalogs.
     """
-    from .catsHTM import params
-    from .catsHTM.io import get_CatDir
-    from .matlab_utils import loadmat
+    from .catsHTM.io_consolidated import ConsolidatedCatalog
 
     catalogs = []
     if settings.catshtm_dir is None:
         return catalogs
 
-    for line in io.StringIO(
-        """
-        2MASS (input name: TMASS)
-        2MASSxsc (input name: TMASSxsc) - 2MASS extended source catalog
-        AKARI (input name: AKARI)
-        APASS (input name: APASS) - AAVSO All Sky Photometric Sky Survey (~5.5x10^7 sources)
-        Cosmos (input name: Cosmos) - Sources in the Cosmos field
-        DECaLS (input name: DECaLS) - DECaLS DR5 release
-        FIRST (input name: FIRST) - (~9.5x10^5 sources)
-        GAIA/DR1 (input name: GAIADR1) - (~1.1x10^9 sources).
-        GAIA/DR2 (input name: GAIADR2) - NEW! (~1.6x10^9 sources)
-        GALEX (input name: GALEX) - GALAEX/GR6Plus7 (~1.7x10^8 sources).
-        HSC/v2 (input name: HSCv2)- Hubble source catalog
-        IPHAS/DR2 (input name: IPHAS)
-        NED redshifts (input name: NEDz)
-        NVSS (input name: NVSS) - (~1.8x10^6 sources)
-        PS1 (input name: PS1) - Pan-STARRS (~2.6x10^9 sources; A cleaned version of the PS1 stack catalog; some missing tiles below declination of zero [being corrected])
-        PTFpc (input name: PTFpc) - PTF photometric catalog
-        ROSATfsc (input name: ROSATfsc) - ROSAT faint source catalog
-        SDSS/DR10 (input name: SDSSDR10)- Primary sources from SDSS/DR10 (last photometric release)
-        Skymapper - will be added soon.
-        SpecSDSS/DR14 (input name: SpecSDSS) - SDSS spectroscopic catalog
-        Spitzer/SAGE (input name SAGE)
-        Spitzer/IRAC (input name IRACgc) - Spitzer IRAC galactic center survey
-        UCAC4 (input name: UCAC4) - (~1.1x10^8 sources)
-        UKIDSS/DR10 (input name: UKIDSS)
-        USNOB1 (not yet available)
-        VISTA/Viking/DR3 (not yet available)
-        VST/ATLAS/DR3 (input name: VSTatlas)
-        VST/KiDS/DR3 (input name: VSTkids)
-        WISE (input name: WISE) - ~5.6x10^8 sources
-        XMM (input name: XMM)- 7.3x10^5 sources 3XMM-DR7 (Rosen et al. 2016; A&A 26, 590)
-        """.strip()
-    ).readlines():
-        match = re.match(
-            r"(?P<name>[\w/]+) \(input name: (?P<key>\w+)\)(\s*-\s*(?P<description>.*))?",
-            line.strip(),
-        )
-        if match:
-            name = match.group("key")
-            # Handle S3 URIs - can't use Path algebra on strings
+    # List of known catalogs
+    # Note: Catalog names must match the filename on disk (without .hdf5 extension)
+    # For example: 2MASS.hdf5 -> "2MASS", GAIADR2.hdf5 -> "GAIADR2"
+    catalog_names = [
+        "2MASS",
+        "2MASSxsc",
+        "AKARI",
+        "APASS",
+        "Cosmos",
+        "DECaLS",
+        "FIRST",
+        "GAIADR1",
+        "GAIADR2",
+        "GALEX",
+        "HSCv2",
+        "IPHAS",
+        "NEDz",
+        "NVSS",
+        "PS1",
+        "PTFpc",
+        "ROSATfsc",
+        "SDSSDR10",
+        "SpecSDSS",
+        "SAGE",
+        "IRACgc",
+        "UCAC4",
+        "UKIDSS",
+        "VISTAviking",
+        "VSTatlas",
+        "VSTkids",
+        "WISE",
+        "XMM",
+        "XMM",
+    ]
+
+    for name in catalog_names:
+        try:
+            # Construct path to consolidated file
             if isinstance(
                 settings.catshtm_dir, str
             ) and settings.catshtm_dir.startswith("s3://"):
-                # For S3 URIs, construct the path as a string
-                file_path = f"{settings.catshtm_dir}{get_CatDir(name)}/{params.ColCelFile % name}"
+                filepath = f"{settings.catshtm_dir.rstrip('/')}/{name}.hdf5"
             else:
-                # For local paths, use Path algebra
-                from pathlib import Path
+                filepath = str(Path(settings.catshtm_dir) / f"{name}.hdf5")
 
-                file_path = str(
-                    Path(settings.catshtm_dir)
-                    / get_CatDir(name)
-                    / (params.ColCelFile % name)
-                )
+            cat = ConsolidatedCatalog(filepath)
+            cat.open()
 
-            try:
-                meta = loadmat(file_path)
-            except FileNotFoundError:
-                continue
             catalogs.append(
                 {
                     "name": name,
                     "use": "catsHTM",
-                    "description": " -- ".join(
-                        [
-                            s
-                            for s in (match.group("name"), match.group("description"))
-                            if s
-                        ]
-                    ),
+                    "description": f"CATSHTM2 consolidated catalog: {name}",
                     "reference": "https://doi.org/10.1088/1538-3873/aac410",
                     "contact": "Eran Ofek <eran.ofek@weizmann.ac.il>",
                     "columns": [
-                        {"name": str(k[0]), "unit": str(u[0]) if len(u) else None}
-                        for k, u in zip(
-                            meta["ColCell"].flatten(), meta["ColUnits"].flatten()
-                        )
+                        {"name": str(c), "unit": str(u)}
+                        for c, u in zip(cat.colnames, cat.colunits)
                     ],
                 }
             )
+            cat.close()
+        except Exception as e:
+            log.debug(f"Could not load catalog {name}: {e}")
+            continue
+
     return catalogs
 
 

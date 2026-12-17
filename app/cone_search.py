@@ -211,7 +211,7 @@ def search_nearest_item(item, coord: SkyCoord) -> "CatalogItem | None":
 
 
 @singledispatch
-def search_all_item(item, coord: SkyCoord) -> list["CatalogItem"] | None:
+def search_all_item(item, coord: SkyCoord) -> list[CatalogItem] | None:
     raise NotImplementedError
     return None
 
@@ -268,7 +268,7 @@ def _(item: CatsHTMQueryItem, coord: SkyCoord) -> "CatalogItem | None":  # type:
 
 
 @search_all_item.register  # type: ignore[no-redef]
-def _(item: CatsHTMQueryItem, coord: SkyCoord) -> list["CatalogItem"] | None:
+def _(item: CatsHTMQueryItem, coord: SkyCoord) -> list[CatalogItem] | None:
     # Only call cone_search if CATSHTM_DIR is configured
     if settings.catshtm_dir is None:
         return None
@@ -364,7 +364,7 @@ def _(item: ExtcatsQueryItem, coord: SkyCoord) -> "CatalogItem | None":  # type:
 
 
 @search_all_item.register  # type: ignore[no-redef]
-def _(item: ExtcatsQueryItem, coord: SkyCoord) -> list["CatalogItem"] | None:
+def _(item: ExtcatsQueryItem, coord: SkyCoord) -> list[CatalogItem] | None:
     catq, projection, allow_keys, disallow_keys = get_catq_with_projection(item)
     srcs_tab = catq.findwithin(
         coord.ra.deg,
@@ -411,8 +411,8 @@ def search_nearest(request: ConeSearchRequest) -> list["CatalogItem | None"]:
     return [search_nearest_item(item, coord) for item in request.catalogs]
 
 
-@router.post("/all", response_model=list[list["CatalogItem"] | None])
-def search_all(request: ConeSearchRequest) -> list[list["CatalogItem"] | None]:
+@router.post("/all", response_model=list[list[CatalogItem] | None])
+def search_all(request: ConeSearchRequest) -> list[list[CatalogItem] | None]:
     """
     Find all sources in the search radius
     """

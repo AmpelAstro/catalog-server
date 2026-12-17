@@ -19,12 +19,12 @@ if TYPE_CHECKING:
     from astropy.table.row import Row
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=settings.catshtm_cache_size)
 def get_consolidated_catalog(catalogs_dir: str, cat_name: str) -> ConsolidatedCatalog:
     """
     Get or create a ConsolidatedCatalog instance for a given catalog.
     
-    Uses LRU cache to keep frequently-accessed catalogs open.
+    Uses LRU cache with configurable size from settings (default: 32).
     
     Args:
         catalogs_dir: Base directory or S3 URI for catalogs
@@ -211,7 +211,7 @@ def search_all_item(item, coord: SkyCoord) -> list["CatalogItem"] | None:
 
 
 @search_any_item.register  # type: ignore[no-redef]
-def _(item: "CatsHTMQueryItem", coord: SkyCoord) -> bool:
+def _(item: CatsHTMQueryItem, coord: SkyCoord) -> bool:
     # Only call cone_search if CATSHTM_DIR is configured
     if settings.catshtm_dir is None:
         return False
@@ -230,7 +230,7 @@ def _(item: "CatsHTMQueryItem", coord: SkyCoord) -> bool:
 
 
 @search_nearest_item.register  # type: ignore[no-redef]
-def _(item: "CatsHTMQueryItem", coord: SkyCoord) -> "CatalogItem | None":  # type: ignore[no-redef]
+def _(item: CatsHTMQueryItem, coord: SkyCoord) -> "CatalogItem | None":  # type: ignore[no-redef]
     # Only call cone_search if CATSHTM_DIR is configured
     if settings.catshtm_dir is None:
         return None
@@ -262,7 +262,7 @@ def _(item: "CatsHTMQueryItem", coord: SkyCoord) -> "CatalogItem | None":  # typ
 
 
 @search_all_item.register  # type: ignore[no-redef]
-def _(item: "CatsHTMQueryItem", coord: SkyCoord) -> list["CatalogItem"] | None:
+def _(item: CatsHTMQueryItem, coord: SkyCoord) -> list["CatalogItem"] | None:
     # Only call cone_search if CATSHTM_DIR is configured
     if settings.catshtm_dir is None:
         return None
@@ -301,7 +301,7 @@ def _(item: "CatsHTMQueryItem", coord: SkyCoord) -> list["CatalogItem"] | None:
 
 
 @search_any_item.register  # type: ignore[no-redef]
-def _(item: "ExtcatsQueryItem", coord: SkyCoord) -> bool:
+def _(item: ExtcatsQueryItem, coord: SkyCoord) -> bool:
     # sic
     if (catq := get_catq(item.name)) is None:
         raise ValueError(f"{item.name} is not a valid extcats catalog")
@@ -316,8 +316,8 @@ def _(item: "ExtcatsQueryItem", coord: SkyCoord) -> bool:
 
 
 def get_catq_with_projection(
-    item: "ExtcatsQueryItem",
-) -> tuple["CatalogQuery", dict[str, Any], set[str] | None, set[str]]:
+    item: ExtcatsQueryItem,
+) -> tuple[CatalogQuery, dict[str, Any], set[str] | None, set[str]]:
     if (catq := get_catq(item.name)) is None:
         raise ValueError(f"{item.name} is not a valid extcats catalog")
     # do not return structured index fields
@@ -338,7 +338,7 @@ def get_catq_with_projection(
 
 
 @search_nearest_item.register  # type: ignore[no-redef]
-def _(item: "ExtcatsQueryItem", coord: SkyCoord) -> "CatalogItem | None":  # type: ignore[no-redef]
+def _(item: ExtcatsQueryItem, coord: SkyCoord) -> "CatalogItem | None":  # type: ignore[no-redef]
     catq, projection, allow_keys, disallow_keys = get_catq_with_projection(item)
     row, dist = catq.findclosest(
         coord.ra.deg,
@@ -358,7 +358,7 @@ def _(item: "ExtcatsQueryItem", coord: SkyCoord) -> "CatalogItem | None":  # typ
 
 
 @search_all_item.register  # type: ignore[no-redef]
-def _(item: "ExtcatsQueryItem", coord: SkyCoord) -> list["CatalogItem"] | None:
+def _(item: ExtcatsQueryItem, coord: SkyCoord) -> list["CatalogItem"] | None:
     catq, projection, allow_keys, disallow_keys = get_catq_with_projection(item)
     srcs_tab = catq.findwithin(
         coord.ra.deg,
@@ -388,7 +388,7 @@ router = APIRouter()
 
 
 @router.post("/any", response_model=list[bool])
-def search_any(request: "ConeSearchRequest") -> list[bool]:
+def search_any(request: ConeSearchRequest) -> list[bool]:
     """
     Are there sources in the search radius?
     """
@@ -397,7 +397,7 @@ def search_any(request: "ConeSearchRequest") -> list[bool]:
 
 
 @router.post("/nearest", response_model=list["CatalogItem | None"])
-def search_nearest(request: "ConeSearchRequest") -> list["CatalogItem | None"]:
+def search_nearest(request: ConeSearchRequest) -> list["CatalogItem | None"]:
     """
     Find nearest source in search radius
     """
@@ -406,7 +406,7 @@ def search_nearest(request: "ConeSearchRequest") -> list["CatalogItem | None"]:
 
 
 @router.post("/all", response_model=list[list["CatalogItem"] | None])
-def search_all(request: "ConeSearchRequest") -> list[list["CatalogItem"] | None]:
+def search_all(request: ConeSearchRequest) -> list[list["CatalogItem"] | None]:
     """
     Find all sources in the search radius
     """

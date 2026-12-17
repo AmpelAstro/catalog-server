@@ -1,5 +1,6 @@
 import math
-from functools import singledispatch
+from functools import lru_cache, singledispatch
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -10,29 +11,58 @@ from fastapi import APIRouter
 
 from .catsHTM.io_consolidated import ConsolidatedCatalog
 from .catsHTM.script import htm_search_cone
+from .models import CatalogItem, CatsHTMQueryItem, ConeSearchRequest, ExtcatsQueryItem
+from .mongo import CatalogQuery, get_catq
+from .settings import settings
+
+if TYPE_CHECKING:
+    from astropy.table.row import Row
+
+
+@lru_cache(maxsize=8)
+def get_consolidated_catalog(catalogs_dir: str, cat_name: str) -> ConsolidatedCatalog:
+    """
+    Get or create a ConsolidatedCatalog instance for a given catalog.
+    
+    Uses LRU cache to keep frequently-accessed catalogs open.
+    
+    Args:
+        catalogs_dir: Base directory or S3 URI for catalogs
+        cat_name: Name of the catalog (e.g., 'GAIADR2')
+        
+    Returns:
+        Open ConsolidatedCatalog instance
+    """
+    # Construct path to consolidated file
+    if catalogs_dir.startswith("s3://"):
+        filepath = f"{catalogs_dir.rstrip('/')}/{cat_name}.hdf5"
+    else:
+        filepath = str(Path(catalogs_dir) / f"{cat_name}.hdf5")
+    
+    cat = ConsolidatedCatalog(filepath)
+    cat.open()
+    return cat
 
 
 def cone_search_consolidated(
-    CatName: str,
+    cat: ConsolidatedCatalog,
     RA: float,
     Dec: float,
     Radius: float,
-    catalogs_dir: str = "./data",
     RadiusUnits: str = "arcsec",
     ColRa: int = 0,
     ColDec: int = 1,
     OnlyCone: bool = True,
     verbose: bool = False,
-):
+) -> tuple[np.ndarray, np.ndarray]:
     """
     Perform a cone search on a consolidated format catalog.
     
     Args:
-        CatName: Catalog name (e.g., 'GAIADR2')
+        cat: Open ConsolidatedCatalog instance
         RA: Right ascension in radians
         Dec: Declination in radians
         Radius: Search radius in arcseconds
-        catalogs_dir: Base directory or S3 URI for catalogs
         RadiusUnits: Units for radius (default: 'arcsec')
         ColRa: Column index for RA (default: 0)
         ColDec: Column index for Dec (default: 1)
@@ -52,83 +82,57 @@ def cone_search_consolidated(
     else:
         Radius_rad = Radius
     
-    # Construct path to consolidated file
-    if catalogs_dir.startswith("s3://"):
-        filepath = f"{catalogs_dir.rstrip('/')}/{CatName}.hdf5"
-    else:
-        from pathlib import Path
-        filepath = str(Path(catalogs_dir) / f"{CatName}.hdf5")
+    if verbose:
+        logger.debug(f"Searching catalog: {cat.catalog_name}")
+    
+    # Get index data
+    index_data = cat.index_data
+    
+    # Perform HTM search
+    trixel_positions = htm_search_cone(index_data, RA, Dec, Radius_rad)
+    
+    # Filter to only trixels with sources
+    # In consolidated format, index row 12 contains the count of sources
+    index_arr = np.asarray(cat._file['index'])  # type: ignore
+    trixel_positions = [tp for tp in trixel_positions if index_arr[12, tp] > 0]
     
     if verbose:
-        logger.debug(f"Opening consolidated catalog: {filepath}")
+        logger.debug(f"Found {len(trixel_positions)} matching trixels")
     
-    # Open the catalog
-    cat = ConsolidatedCatalog(filepath)
-    cat.open()
-    
-    try:
-        # Get index data
-        index_data = cat.index_data
-        
-        # Perform HTM search
-        trixel_positions = htm_search_cone(index_data, RA, Dec, Radius_rad)
-        
-        # Filter to only trixels with sources
-        # In consolidated format, index row 12 contains the count of sources
-        index_arr = np.asarray(cat._file['index'])  # type: ignore
-        trixel_positions = [tp for tp in trixel_positions if index_arr[12, tp] > 0]
-        
+    if len(trixel_positions) == 0:
         if verbose:
-            logger.debug(f"Found {len(trixel_positions)} matching trixels")
-        
-        if len(trixel_positions) == 0:
+            logger.info("No trixels intersect the cone")
+        return np.empty((0, cat.num_columns)), np.array(cat.colnames)
+    
+    # Map positions to actual trixel IDs
+    trixel_ids = cat.trixel_ids[trixel_positions]
+    
+    # Collect data from all matching trixels
+    all_stars = []
+    for tid in trixel_ids:
+        try:
+            star_data = cat.get_trixel_data(int(tid))
+            if OnlyCone and len(star_data) > 0:
+                # Apply distance filter
+                distances = np.sqrt(
+                    (star_data[:, ColRa] - RA) ** 2 +
+                    (star_data[:, ColDec] - Dec) ** 2
+                )
+                mask = distances < Radius_rad
+                star_data = star_data[mask]
+            all_stars.append(star_data)
+        except (KeyError, IndexError) as e:
             if verbose:
-                logger.info("No trixels intersect the cone")
-            return np.empty((0, cat.num_columns)), np.array(cat.colnames)
-        
-        # Map positions to actual trixel IDs
-        trixel_ids = cat.trixel_ids[trixel_positions]
-        
-        # Collect data from all matching trixels
-        all_stars = []
-        for tid in trixel_ids:
-            try:
-                star_data = cat.get_trixel_data(int(tid))
-                if OnlyCone and len(star_data) > 0:
-                    # Apply distance filter
-                    distances = np.sqrt(
-                        (star_data[:, ColRa] - RA) ** 2 +
-                        (star_data[:, ColDec] - Dec) ** 2
-                    )
-                    mask = distances < Radius_rad
-                    star_data = star_data[mask]
-                all_stars.append(star_data)
-            except (KeyError, IndexError) as e:
-                if verbose:
-                    logger.warning(f"Failed to load trixel {tid}: {e}")
-                continue
-        
-        if len(all_stars) == 0:
-            return np.empty((0, cat.num_columns)), np.array(cat.colnames)
-        
-        # Concatenate all star data
-        result = np.concatenate(all_stars, axis=0)
-        
-        return result, np.array(cat.colnames)
-        
-    finally:
-        cat.close()
-from .models import (
-    CatalogItem,
-    CatsHTMQueryItem,
-    ConeSearchRequest,
-    ExtcatsQueryItem,
-)
-from .mongo import CatalogQuery, get_catq
-from .settings import settings
-
-if TYPE_CHECKING:
-    from astropy.table.row import Row
+                logger.warning(f"Failed to load trixel {tid}: {e}")
+            continue
+    
+    if len(all_stars) == 0:
+        return np.empty((0, cat.num_columns)), np.array(cat.colnames)
+    
+    # Concatenate all star data
+    result = np.concatenate(all_stars, axis=0)
+    
+    return result, np.array(cat.colnames)
 
 
 def sanitize_json(obj):
@@ -195,45 +199,51 @@ def search_any_item(item, coord: SkyCoord) -> bool:
 
 
 @singledispatch
-def search_nearest_item(item, coord: SkyCoord) -> CatalogItem | None:
+def search_nearest_item(item, coord: SkyCoord) -> "CatalogItem | None":
     raise NotImplementedError
     return False
 
 
 @singledispatch
-def search_all_item(item, coord: SkyCoord) -> list[CatalogItem] | None:
+def search_all_item(item, coord: SkyCoord) -> list["CatalogItem"] | None:
     raise NotImplementedError
     return None
 
 
 @search_any_item.register  # type: ignore[no-redef]
-def _(item: CatsHTMQueryItem, coord: SkyCoord) -> bool:
+def _(item: "CatsHTMQueryItem", coord: SkyCoord) -> bool:
     # Only call cone_search if CATSHTM_DIR is configured
     if settings.catshtm_dir is None:
         return False
 
+    cat = get_consolidated_catalog(str(settings.catshtm_dir), item.name)
     srcs, _colnames = cone_search_consolidated(
-        item.name,
+        cat,
         coord.ra.rad,
         coord.dec.rad,
         item.rs_arcsec,
-        catalogs_dir=str(settings.catshtm_dir),
+        ColRa=0,
+        ColDec=1,
+        OnlyCone=True,
     )
     return len(srcs) > 0
 
 
 @search_nearest_item.register  # type: ignore[no-redef]
-def _(item: CatsHTMQueryItem, coord: SkyCoord) -> CatalogItem | None:  # type: ignore[no-redef]
+def _(item: "CatsHTMQueryItem", coord: SkyCoord) -> "CatalogItem | None":  # type: ignore[no-redef]
     # Only call cone_search if CATSHTM_DIR is configured
     if settings.catshtm_dir is None:
         return None
 
+    cat = get_consolidated_catalog(str(settings.catshtm_dir), item.name)
     srcs, colnames = cone_search_consolidated(
-        item.name,
+        cat,
         coord.ra.rad,
         coord.dec.rad,
         item.rs_arcsec,
-        catalogs_dir=str(settings.catshtm_dir),
+        ColRa=0,
+        ColDec=1,
+        OnlyCone=True,
     )
     if len(srcs) == 0:
         return None
@@ -252,17 +262,20 @@ def _(item: CatsHTMQueryItem, coord: SkyCoord) -> CatalogItem | None:  # type: i
 
 
 @search_all_item.register  # type: ignore[no-redef]
-def _(item: CatsHTMQueryItem, coord: SkyCoord) -> list[CatalogItem] | None:
+def _(item: "CatsHTMQueryItem", coord: SkyCoord) -> list["CatalogItem"] | None:
     # Only call cone_search if CATSHTM_DIR is configured
     if settings.catshtm_dir is None:
         return None
 
+    cat = get_consolidated_catalog(str(settings.catshtm_dir), item.name)
     srcs, colnames = cone_search_consolidated(
-        item.name,
+        cat,
         coord.ra.rad,
         coord.dec.rad,
         item.rs_arcsec,
-        catalogs_dir=str(settings.catshtm_dir),
+        ColRa=0,
+        ColDec=1,
+        OnlyCone=True,
     )
     if len(srcs) == 0:
         return None
@@ -288,7 +301,7 @@ def _(item: CatsHTMQueryItem, coord: SkyCoord) -> list[CatalogItem] | None:
 
 
 @search_any_item.register  # type: ignore[no-redef]
-def _(item: ExtcatsQueryItem, coord: SkyCoord) -> bool:
+def _(item: "ExtcatsQueryItem", coord: SkyCoord) -> bool:
     # sic
     if (catq := get_catq(item.name)) is None:
         raise ValueError(f"{item.name} is not a valid extcats catalog")
@@ -303,8 +316,8 @@ def _(item: ExtcatsQueryItem, coord: SkyCoord) -> bool:
 
 
 def get_catq_with_projection(
-    item: ExtcatsQueryItem,
-) -> tuple[CatalogQuery, dict[str, Any], set[str] | None, set[str]]:
+    item: "ExtcatsQueryItem",
+) -> tuple["CatalogQuery", dict[str, Any], set[str] | None, set[str]]:
     if (catq := get_catq(item.name)) is None:
         raise ValueError(f"{item.name} is not a valid extcats catalog")
     # do not return structured index fields
@@ -325,7 +338,7 @@ def get_catq_with_projection(
 
 
 @search_nearest_item.register  # type: ignore[no-redef]
-def _(item: ExtcatsQueryItem, coord: SkyCoord) -> CatalogItem | None:  # type: ignore[no-redef]
+def _(item: "ExtcatsQueryItem", coord: SkyCoord) -> "CatalogItem | None":  # type: ignore[no-redef]
     catq, projection, allow_keys, disallow_keys = get_catq_with_projection(item)
     row, dist = catq.findclosest(
         coord.ra.deg,
@@ -345,7 +358,7 @@ def _(item: ExtcatsQueryItem, coord: SkyCoord) -> CatalogItem | None:  # type: i
 
 
 @search_all_item.register  # type: ignore[no-redef]
-def _(item: ExtcatsQueryItem, coord: SkyCoord) -> list[CatalogItem] | None:
+def _(item: "ExtcatsQueryItem", coord: SkyCoord) -> list["CatalogItem"] | None:
     catq, projection, allow_keys, disallow_keys = get_catq_with_projection(item)
     srcs_tab = catq.findwithin(
         coord.ra.deg,
@@ -375,7 +388,7 @@ router = APIRouter()
 
 
 @router.post("/any", response_model=list[bool])
-def search_any(request: ConeSearchRequest) -> list[bool]:
+def search_any(request: "ConeSearchRequest") -> list[bool]:
     """
     Are there sources in the search radius?
     """
@@ -383,8 +396,8 @@ def search_any(request: ConeSearchRequest) -> list[bool]:
     return [search_any_item(item, coord) for item in request.catalogs]
 
 
-@router.post("/nearest", response_model=list[CatalogItem | None])
-def search_nearest(request: ConeSearchRequest) -> list[CatalogItem | None]:
+@router.post("/nearest", response_model=list["CatalogItem | None"])
+def search_nearest(request: "ConeSearchRequest") -> list["CatalogItem | None"]:
     """
     Find nearest source in search radius
     """
@@ -392,8 +405,8 @@ def search_nearest(request: ConeSearchRequest) -> list[CatalogItem | None]:
     return [search_nearest_item(item, coord) for item in request.catalogs]
 
 
-@router.post("/all", response_model=list[list[CatalogItem] | None])
-def search_all(request: ConeSearchRequest) -> list[list[CatalogItem] | None]:
+@router.post("/all", response_model=list[list["CatalogItem"] | None])
+def search_all(request: "ConeSearchRequest") -> list[list["CatalogItem"] | None]:
     """
     Find all sources in the search radius
     """

@@ -9,6 +9,7 @@ from astropy.table import Table
 from extcats.catquery_utils import get_closest, get_distances
 from fastapi import APIRouter
 
+from .catsHTM.celestial import sphere_distance_fast
 from .catsHTM.io_consolidated import ConsolidatedCatalog
 from .catsHTM.script import htm_search_cone
 from .models import CatalogItem, CatsHTMQueryItem, ConeSearchRequest, ExtcatsQueryItem
@@ -113,12 +114,16 @@ def cone_search_consolidated(
         try:
             star_data = cat.get_trixel_data(int(tid))
             if OnlyCone and len(star_data) > 0:
-                # Apply distance filter
-                distances = np.sqrt(
-                    (star_data[:, ColRa] - RA) ** 2 +
-                    (star_data[:, ColDec] - Dec) ** 2
+                # Apply celestial distance filter (great-circle distance on unit sphere)
+                star_ras = star_data[:, ColRa]
+                star_dec = star_data[:, ColDec]
+                angular_distances = sphere_distance_fast(
+                    np.full_like(star_ras, RA),
+                    np.full_like(star_dec, Dec),
+                    star_ras,
+                    star_dec
                 )
-                mask = distances < Radius_rad
+                mask = angular_distances < Radius_rad
                 star_data = star_data[mask]
             all_stars.append(star_data)
         except (KeyError, IndexError) as e:

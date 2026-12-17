@@ -16,10 +16,11 @@ log = logging.getLogger(__name__)
 
 def catshtm_catalog_descriptions():
     """
-    Parse metadata from catsHTM README and MATLAB files
+    Parse metadata from catsHTM README and MATLAB files or consolidated HDF5 files
     """
     from .catsHTM import params
     from .catsHTM.io import get_CatDir
+    from .catsHTM.io_consolidated import ConsolidatedCatalog
     from .matlab_utils import loadmat
 
     catalogs = []
@@ -66,26 +67,56 @@ def catshtm_catalog_descriptions():
         )
         if match:
             name = match.group("key")
-            # Handle S3 URIs - can't use Path algebra on strings
-            if isinstance(
-                settings.catshtm_dir, str
-            ) and settings.catshtm_dir.startswith("s3://"):
-                # For S3 URIs, construct the path as a string
-                file_path = f"{settings.catshtm_dir}{get_CatDir(name)}/{params.ColCelFile % name}"
-            else:
-                # For local paths, use Path algebra
-                from pathlib import Path
-
-                file_path = str(
-                    Path(settings.catshtm_dir)
-                    / get_CatDir(name)
-                    / (params.ColCelFile % name)
-                )
-
+            
+            # Try consolidated format first
+            cols = None
             try:
-                meta = loadmat(file_path)
-            except FileNotFoundError:
+                # Construct path to consolidated file
+                if isinstance(settings.catshtm_dir, str) and settings.catshtm_dir.startswith("s3://"):
+                    filepath = f"{settings.catshtm_dir.rstrip('/')}/{name}.hdf5"
+                else:
+                    from pathlib import Path
+                    filepath = str(Path(settings.catshtm_dir) / f"{name}.hdf5")
+                
+                cat = ConsolidatedCatalog(filepath)
+                cat.open()
+                cols = [
+                    {"name": str(c), "unit": str(u)}
+                    for c, u in zip(cat.colnames, cat.colunits)
+                ]
+                cat.close()
+            except Exception:
+                # Try legacy format with MATLAB file
+                try:
+                    # Handle S3 URIs - can't use Path algebra on strings
+                    if isinstance(
+                        settings.catshtm_dir, str
+                    ) and settings.catshtm_dir.startswith("s3://"):
+                        # For S3 URIs, construct the path as a string
+                        file_path = f"{settings.catshtm_dir}{get_CatDir(name)}/{params.ColCelFile % name}"
+                    else:
+                        # For local paths, use Path algebra
+                        from pathlib import Path
+
+                        file_path = str(
+                            Path(settings.catshtm_dir)
+                            / get_CatDir(name)
+                            / (params.ColCelFile % name)
+                        )
+
+                    meta = loadmat(file_path)
+                    cols = [
+                        {"name": str(k[0]), "unit": str(u[0]) if len(u) else None}
+                        for k, u in zip(
+                            meta["ColCell"].flatten(), meta["ColUnits"].flatten()
+                        )
+                    ]
+                except FileNotFoundError:
+                    continue
+            
+            if cols is None:
                 continue
+                
             catalogs.append(
                 {
                     "name": name,
@@ -99,12 +130,7 @@ def catshtm_catalog_descriptions():
                     ),
                     "reference": "https://doi.org/10.1088/1538-3873/aac410",
                     "contact": "Eran Ofek <eran.ofek@weizmann.ac.il>",
-                    "columns": [
-                        {"name": str(k[0]), "unit": str(u[0]) if len(u) else None}
-                        for k, u in zip(
-                            meta["ColCell"].flatten(), meta["ColUnits"].flatten()
-                        )
-                    ],
+                    "columns": cols,
                 }
             )
     return catalogs

@@ -8,7 +8,7 @@ from astropy.table import Table
 from extcats.catquery_utils import get_closest, get_distances
 from fastapi import APIRouter
 
-from .catsHTM.script import cone_search
+from .catsHTM.cone_search_unified import cone_search
 from .models import (
     CatalogItem,
     CatsHTMQueryItem,

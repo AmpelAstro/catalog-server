@@ -85,12 +85,19 @@ class ConsolidatedCatalog:
         # Check if this is an S3 URI
         is_s3 = filepath_str.startswith("s3://")
         
-        # For S3 URIs, use ros3 driver
-        if is_s3:
-            self._file = h5py.File(filepath_str, 'r', driver='ros3')
-        else:
-            self._file = h5py.File(filepath_str, 'r')
-        self._load_metadata()
+        try:
+            # For S3 URIs, use ros3 driver
+            if is_s3:
+                self._file = h5py.File(filepath_str, 'r', driver='ros3')
+            else:
+                # For local files, use default driver
+                self._file = h5py.File(filepath_str, 'r')
+            self._load_metadata()
+        except OSError as e:
+            # h5py raises OSError when it can't open the file
+            # (including when S3 file doesn't exist or credentials are bad)
+            # Re-raise as FileNotFoundError with clearer message
+            raise FileNotFoundError(f"Cannot open HDF5 file: {filepath_str}") from e
     
     def close(self):
         """Close the HDF5 file and clear cached data."""
@@ -153,7 +160,7 @@ class ConsolidatedCatalog:
     
     @property
     def colnames(self) -> List[str]:
-        """List of column names."""
+        """List of column names, with duplicates renamed to avoid conflicts."""
         if self._colcell is None:
             self._load_metadata()
         # Decode bytes to strings if needed
@@ -163,7 +170,26 @@ class ConsolidatedCatalog:
                 result.append(c.decode('utf-8'))
             else:
                 result.append(str(c))
-        return result
+        
+        # Deduplicate column names by appending suffixes (_2, _3, etc.)
+        seen = {}
+        deduped = []
+        for i, name in enumerate(result):
+            if name in seen:
+                # Append suffix for duplicates
+                suffix = 2
+                new_name = f"{name}_{suffix}"
+                while new_name in seen:
+                    suffix += 1
+                    new_name = f"{name}_{suffix}"
+                seen[name] = True
+                seen[new_name] = True
+                deduped.append(new_name)
+            else:
+                seen[name] = True
+                deduped.append(name)
+        
+        return deduped
     
     @property
     def colunits(self) -> List[str]:

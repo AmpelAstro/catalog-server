@@ -404,6 +404,9 @@ def create_consolidated_file(
     else:
         index_chunk = (min(index_data.shape[0], 10000),)
 
+    # Clamp column chunk
+    chunk_shape = (min(chunk_shape[0], total_stars), min(chunk_shape[1], num_columns))
+
     # Create output file
     if verbose:
         print(f"Creating {output_path}...")

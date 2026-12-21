@@ -394,8 +394,8 @@ def create_consolidated_file(
         compress: Enable compression
         verbose: Print progress
     """
-    # Compute offsets
-    offsets = np.cumsum([0] + star_counts).astype(np.int32)
+    # Compute offsets (use int64 to prevent overflow for large catalogs)
+    offsets = np.cumsum([0] + star_counts).astype(np.int64)
 
     # Determine chunk shape for index
     # Clamp chunk sizes to actual data dimensions
